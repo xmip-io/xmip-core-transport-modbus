@@ -3,7 +3,7 @@ name = "xmip-core-transport-modbus"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-transport-modbus"
+repository = "https://github.com/xmip-io/xmip-core-transport-modbus"
 description = "Modbus TCP transport: one MBAP-framed request or response is one Stream, the function code and unit id kept beside it. A xmip-core-transport technology."
 publish.workspace = true
 

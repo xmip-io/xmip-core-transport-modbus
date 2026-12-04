@@ -1,6 +1,6 @@
 # xmip-core-transport-modbus
 
-Modbus TCP transport: one MBAP-framed request or response is one Stream, the function code and unit id kept beside it. A technology of [xmip-core-transport](https://github.com/IlleNilsson/xmip-core-transport).
+Modbus TCP transport: one MBAP-framed request or response is one Stream, the function code and unit id kept beside it. A technology of [xmip-core-transport](https://github.com/xmip-io/xmip-core-transport).
 
 A Receive Location keeps its listener, bound as its transport is opened (`Configured::listening`; on its first receive until 2026-11-16), and the clients' connections open on it between their requests (`transport::serving::Serving`): each receive takes the next request from whichever client sends first. Until 2026-09-27 each receive bound a listener of its own and a peer between receives was refused; until 2026-10-02 a receive read one client's requests until it closed. A Send Location keeps one connection per server (`transport::Pool`), request after request, its transaction numbers going on; until 2026-10-21 every send opened a connection of its own.
 
@@ -15,4 +15,4 @@ What a Location of this technology is configured with is two `const`s in its `de
 ## Verification
 
 The included workflow is manual-only and calls the versioned shared workflow at
-`IlleNilsson/.github@v1`.
+`xmip-io/.github@v1`.
