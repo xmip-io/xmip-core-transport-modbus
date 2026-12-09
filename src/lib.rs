@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+// It reads bytes a Party sent: Modbus application data units.
+#![warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 //! Streams that arrive as Modbus TCP application data units. One ADU is one
 //! Stream: the MBAP header names the transaction, the unit and the length, and
@@ -239,7 +241,7 @@ impl Configured for ModbusTransport {
         if let Some(unit) = settings.optional_integer("unit") {
             // The declaration holds it within a byte.
             let unit = u8::try_from(unit)
-                .map_err(|_| protocol_error("a unit identifier outside one byte"))?;
+                .map_err(|e| protocol_error(format!("a unit identifier outside one byte: {e}")))?;
             transport = transport.for_unit(unit);
         }
         Ok(transport)
@@ -335,7 +337,7 @@ impl Accepting for ModbusTransport {
             origin = request.origin_uri;
             bytes.extend_from_slice(&request.pdu);
         }
-        Ok(Taken::new(origin, bytes).from_peer(connection.peer()))
+        Ok(Taken::new(origin, bytes).observing_peer(connection.peer()))
     }
 }
 
@@ -364,6 +366,8 @@ impl Loopback for ModbusTransport {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use transport::Refusal;
     use transport::payload::edge_payloads;
@@ -454,8 +458,8 @@ mod tests {
         let arrived = loopback.round(&long).expect("four transactions");
         assert_eq!(arrived.bytes, long);
         assert!(arrived.origin_uri.ends_with("?transaction=4"));
-        assert!(loopback.ceiling().is_none());
-        assert!(loopback.refuses(&long).is_none());
+        assert_matches!(loopback.ceiling(), None);
+        assert_matches!(loopback.refuses(&long), None);
     }
 
     #[test]
@@ -501,7 +505,7 @@ mod tests {
         connection
             .respond(request.header, &request.pdu)
             .expect("echoing");
-        assert!(connection.next_request().expect("closed").is_none());
+        assert_matches!(connection.next_request(), Ok(None), "closed");
         let (first, second) = client.join().expect("client thread");
         assert_eq!(first.expect("first"), [0x03, 0x04, 0x00, 0x2a, 0x00, 0x01]);
         assert_eq!(second.expect("second"), [0x06, 0x00, 0x01, 0x00, 0x2a]);

@@ -44,17 +44,25 @@ pub struct Adu {
 /// A PDU over [`MAX_PDU`] does not fit the length field Modbus gives it.
 pub fn frame(header: Header, pdu: &[u8]) -> Result<Vec<u8>> {
     // The length counts the unit and the PDU.
-    let length = u16::try_from(pdu.len() + 1)
-        .ok()
+    let [length_high, length_low] = pdu
+        .len()
+        .checked_add(1)
         .filter(|_| pdu.len() <= MAX_PDU)
-        .ok_or_else(|| protocol_error("a PDU over 253 bytes does not fit a Modbus ADU"))?;
-    let mut out = Vec::with_capacity(7 + pdu.len());
-    out.extend_from_slice(&header.transaction.to_be_bytes());
-    out.extend_from_slice(&PROTOCOL.to_be_bytes());
-    out.extend_from_slice(&length.to_be_bytes());
-    out.push(header.unit);
-    out.extend_from_slice(pdu);
-    Ok(out)
+        .and_then(|length| u16::try_from(length).ok())
+        .ok_or_else(|| protocol_error("a PDU over 253 bytes does not fit a Modbus ADU"))?
+        .to_be_bytes();
+    let [transaction_high, transaction_low] = header.transaction.to_be_bytes();
+    let [protocol_high, protocol_low] = PROTOCOL.to_be_bytes();
+    let mbap = [
+        transaction_high,
+        transaction_low,
+        protocol_high,
+        protocol_low,
+        length_high,
+        length_low,
+        header.unit,
+    ];
+    Ok([&mbap[..], pdu].concat())
 }
 
 /// The exception response to a request whose function code is `function`.
@@ -88,25 +96,35 @@ pub fn read_adu(reader: &mut impl Read) -> Result<Option<Adu>> {
     reader
         .read_exact(&mut head[1..])
         .map_err(|e| classify("reading the MBAP header", &e))?;
-    let transaction = u16::from_be_bytes([head[0], head[1]]);
-    let protocol = u16::from_be_bytes([head[2], head[3]]);
-    let length = usize::from(u16::from_be_bytes([head[4], head[5]]));
-    if protocol != PROTOCOL {
+    let [
+        transaction_high,
+        transaction_low,
+        protocol_high,
+        protocol_low,
+        high,
+        low,
+        unit,
+    ] = head;
+    if u16::from_be_bytes([protocol_high, protocol_low]) != PROTOCOL {
         return Err(protocol_error("a protocol identifier that is not Modbus"));
     }
-    if length == 0 || length > MAX_PDU + 1 {
+    // The length counts the unit, then the PDU.
+    let Some(length) = usize::from(u16::from_be_bytes([high, low]))
+        .checked_sub(1)
+        .filter(|&length| length <= MAX_PDU)
+    else {
         return Err(protocol_error(
             "a length outside what a Modbus ADU may carry",
         ));
-    }
-    let mut pdu = vec![0u8; length - 1];
+    };
+    let mut pdu = vec![0u8; length];
     reader
         .read_exact(&mut pdu)
         .map_err(|e| classify("reading the PDU", &e))?;
     Ok(Some(Adu {
         header: Header {
-            transaction,
-            unit: head[6],
+            transaction: u16::from_be_bytes([transaction_high, transaction_low]),
+            unit,
         },
         pdu,
     }))
@@ -114,6 +132,8 @@ pub fn read_adu(reader: &mut impl Read) -> Result<Option<Adu>> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[test]
@@ -127,23 +147,25 @@ mod tests {
         let adu = read_adu(&mut framed.as_slice()).expect("adu").expect("one");
         assert_eq!(adu.header, header);
         assert_eq!(adu.pdu, [0x03, 0x00, 0x10, 0x00, 0x02]);
-        assert!(
-            read_adu(&mut &[][..]).expect("closed").is_none(),
-            "closed between"
-        );
-        assert!(
-            read_adu(&mut &[0, 1, 0, 9, 0, 2, 1, 0][..]).is_err(),
+        assert_matches!(read_adu(&mut &[][..]), Ok(None), "closed between");
+        assert_matches!(
+            read_adu(&mut &[0, 1, 0, 9, 0, 2, 1, 0][..]),
+            Err(_),
             "not Modbus"
         );
-        assert!(
-            read_adu(&mut &[0, 1, 0, 0, 0, 0, 1][..]).is_err(),
+        assert_matches!(
+            read_adu(&mut &[0, 1, 0, 0, 0, 0, 1][..]),
+            Err(_),
             "zero length"
         );
-        assert!(
-            read_adu(&mut &[0, 1, 0, 0][..]).is_err(),
-            "closed mid-frame"
+        assert_matches!(
+            read_adu(&mut &[0, 1, 0, 0, 0, 0xff, 1][..]),
+            Err(_),
+            "over 253 bytes"
         );
-        assert!(frame(header, &[0; 254]).is_err(), "too long");
+        assert_matches!(read_adu(&mut &[0, 1, 0, 0][..]), Err(_), "closed mid-frame");
+        assert_matches!(frame(header, &[0; 254]), Err(_), "too long");
+        assert_matches!(frame(header, &[0; MAX_PDU]), Ok(_), "the most");
     }
 
     #[test]
