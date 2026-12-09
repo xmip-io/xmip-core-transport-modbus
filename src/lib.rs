@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 // It reads bytes a Party sent: Modbus application data units.
-#![warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+#![cfg_attr(
+    not(test),
+    warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 
 //! Streams that arrive as Modbus TCP application data units. One ADU is one
 //! Stream: the MBAP header names the transaction, the unit and the length, and
