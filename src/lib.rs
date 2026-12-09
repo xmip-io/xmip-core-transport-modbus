@@ -349,7 +349,7 @@ impl Loopback for ModbusTransport {
     }
 
     fn send_to(&self, address: &str, payload: &[u8]) -> Result<()> {
-        let mut client = self.clone().connect(address)?;
+        let mut client = self.connect(address)?;
         for pdu in payload.chunks(MAX_PDU) {
             if client.request(pdu)? != pdu {
                 return Err(protocol_error("the echo differed"));
