@@ -425,11 +425,11 @@ mod tests {
 
     #[test]
     fn modbus_declares_its_settings_and_reads_through_them() {
-        use xcore::settings::{Applies, Given};
-        assert_eq!(ModbusTransport::SETTINGS.problems(), [] as [String; 0]);
+        use xcore::settings::{Applies, Given, given};
+        ModbusTransport::SETTINGS.assert_sound();
         let given = [
             ("unit".to_string(), Given::Integer(17)),
-            ("timeout".to_string(), Given::Text("5s".to_string())),
+            given("timeout", "5s"),
         ];
         let built = ModbusTransport::open("10.0.0.5:502", Applies::Send, &given).expect("built");
         assert_eq!(built.bind, "10.0.0.5:502");
