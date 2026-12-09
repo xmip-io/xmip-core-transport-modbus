@@ -25,6 +25,7 @@ pub struct Request {
 
 /// The server's side of one connection: requests in turn, each answered,
 /// each read within its turn.
+#[derive(Debug)]
 pub struct Connection {
     stream: Within,
     peer: SocketAddr,

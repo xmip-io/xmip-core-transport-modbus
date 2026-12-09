@@ -43,12 +43,11 @@ pub struct Adu {
 /// # Errors
 /// A PDU over [`MAX_PDU`] does not fit the length field Modbus gives it.
 pub fn frame(header: Header, pdu: &[u8]) -> Result<Vec<u8>> {
-    if pdu.len() > MAX_PDU {
-        return Err(protocol_error(
-            "a PDU over 253 bytes does not fit a Modbus ADU",
-        ));
-    }
-    let length = u16::try_from(pdu.len() + 1).unwrap_or(0);
+    // The length counts the unit and the PDU.
+    let length = u16::try_from(pdu.len() + 1)
+        .ok()
+        .filter(|_| pdu.len() <= MAX_PDU)
+        .ok_or_else(|| protocol_error("a PDU over 253 bytes does not fit a Modbus ADU"))?;
     let mut out = Vec::with_capacity(7 + pdu.len());
     out.extend_from_slice(&header.transaction.to_be_bytes());
     out.extend_from_slice(&PROTOCOL.to_be_bytes());

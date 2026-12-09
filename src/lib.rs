@@ -89,6 +89,7 @@ const ACKNOWLEDGE: u8 = 0x05;
 
 /// The client's side of one connection: transactions numbered in turn.
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct Client {
     stream: TcpStream,
     unit: u8,
@@ -145,7 +146,7 @@ fn refusal(response: &[u8]) -> Option<TransportError> {
 }
 
 #[cfg(feature = "default")]
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ModbusTransport {
     bind: String,
     timeout: Option<Duration>,
@@ -237,7 +238,9 @@ impl Configured for ModbusTransport {
         let mut transport = Self::new(address);
         if let Some(unit) = settings.optional_integer("unit") {
             // The declaration holds it within a byte.
-            transport = transport.for_unit(u8::try_from(unit).unwrap_or(0));
+            let unit = u8::try_from(unit)
+                .map_err(|_| protocol_error("a unit identifier outside one byte"))?;
+            transport = transport.for_unit(unit);
         }
         Ok(transport)
     }
