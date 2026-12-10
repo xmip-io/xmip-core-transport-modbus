@@ -25,6 +25,7 @@ pub struct Request {
 
 /// The server's side of one connection: requests in turn, each answered,
 /// each read within its turn.
+#[derive(Debug)]
 pub struct Connection {
     stream: Within,
     peer: SocketAddr,
@@ -83,20 +84,18 @@ impl Connection {
         } = request;
         let function = pdu.first().copied().unwrap_or_default();
         let acknowledgement = Acknowledgement::deferred(move |verdict| {
-            let answer = match verdict {
-                Verdict::Accepted => Vec::new(),
+            let answer: &[u8] = match verdict {
+                Verdict::Accepted => &[],
                 Verdict::Refused(Refusal::Unidentified | Refusal::Forbidden) => {
-                    exception(function, ILLEGAL_FUNCTION).to_vec()
+                    &exception(function, ILLEGAL_FUNCTION)
                 }
-                Verdict::Refused(Refusal::Unacceptable) => {
-                    exception(function, ILLEGAL_DATA_VALUE).to_vec()
-                }
-                Verdict::Failed => exception(function, SERVER_DEVICE_BUSY).to_vec(),
+                Verdict::Refused(Refusal::Unacceptable) => &exception(function, ILLEGAL_DATA_VALUE),
+                Verdict::Failed => &exception(function, SERVER_DEVICE_BUSY),
             };
-            held.with(|stream| write_response(stream, header, &answer))
+            held.with(|stream| write_response(stream, header, answer))
         });
         Ok(Some(
-            Arrived::whole(origin_uri, pdu, acknowledgement).from_peer(self.peer),
+            Arrived::whole(origin_uri, pdu, acknowledgement).observing_peer(self.peer),
         ))
     }
 

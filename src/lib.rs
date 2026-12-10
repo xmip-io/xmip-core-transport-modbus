@@ -1,4 +1,9 @@
 #![forbid(unsafe_code)]
+// It reads bytes a Party sent: Modbus application data units.
+#![cfg_attr(
+    not(test),
+    warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 
 //! Streams that arrive as Modbus TCP application data units. One ADU is one
 //! Stream: the MBAP header names the transaction, the unit and the length, and
@@ -59,6 +64,8 @@ use transport::ArrivalIdentity;
 #[cfg(feature = "default")]
 use transport::Configured;
 #[cfg(feature = "default")]
+use transport::configured::Keeping;
+#[cfg(feature = "default")]
 use transport::deadline::Within;
 #[cfg(feature = "default")]
 use transport::error::{Result, TransportError, classify, protocol_error};
@@ -89,6 +96,7 @@ const ACKNOWLEDGE: u8 = 0x05;
 
 /// The client's side of one connection: transactions numbered in turn.
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct Client {
     stream: TcpStream,
     unit: u8,
@@ -145,7 +153,7 @@ fn refusal(response: &[u8]) -> Option<TransportError> {
 }
 
 #[cfg(feature = "default")]
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ModbusTransport {
     bind: String,
     timeout: Option<Duration>,
@@ -237,28 +245,20 @@ impl Configured for ModbusTransport {
         let mut transport = Self::new(address);
         if let Some(unit) = settings.optional_integer("unit") {
             // The declaration holds it within a byte.
-            transport = transport.for_unit(u8::try_from(unit).unwrap_or(0));
+            let unit = u8::try_from(unit)
+                .map_err(|e| protocol_error(format!("a unit identifier outside one byte: {e}")))?;
+            transport = transport.for_unit(unit);
         }
         Ok(transport)
     }
 
-    /// Each client's turn on a Receive Location taking at most `turn`.
-    fn turning_within(mut self, turn: Duration) -> Self {
-        self.receiving = self.receiving.turning_within(turn);
-        self
-    }
-
-    /// Each callers turn on a Receive Location counted on clock.
-    fn timed_by(mut self, clock: &std::sync::Arc<dyn xcore::Clock>) -> Self {
-        self.receiving = self.receiving.timed_by(clock);
-        self
-    }
-
     /// The listener every receive takes from, bound where a Receive
-    /// Location listens for clients.
-    fn listening(&self) -> Result<Option<&str>> {
-        self.receiving.bound(|| self.bind()).map(Some)
-    }
+    /// Location listens for clients, and each client's turn on it.
+    const KEPT: Option<Keeping<Self>> = Some(Keeping {
+        kept: |me| &me.receiving,
+        kept_mut: |me| &mut me.receiving,
+        bind: Self::bind,
+    });
 }
 
 #[cfg(feature = "default")]
@@ -332,7 +332,7 @@ impl Accepting for ModbusTransport {
             origin = request.origin_uri;
             bytes.extend_from_slice(&request.pdu);
         }
-        Ok(Taken::new(origin, bytes).from_peer(connection.peer()))
+        Ok(Taken::new(origin, bytes).observing_peer(connection.peer()))
     }
 }
 
@@ -349,7 +349,7 @@ impl Loopback for ModbusTransport {
     }
 
     fn send_to(&self, address: &str, payload: &[u8]) -> Result<()> {
-        let mut client = self.clone().connect(address)?;
+        let mut client = self.connect(address)?;
         for pdu in payload.chunks(MAX_PDU) {
             if client.request(pdu)? != pdu {
                 return Err(protocol_error("the echo differed"));
@@ -361,6 +361,8 @@ impl Loopback for ModbusTransport {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use transport::Refusal;
     use transport::payload::edge_payloads;
@@ -451,8 +453,8 @@ mod tests {
         let arrived = loopback.round(&long).expect("four transactions");
         assert_eq!(arrived.bytes, long);
         assert!(arrived.origin_uri.ends_with("?transaction=4"));
-        assert!(loopback.ceiling().is_none());
-        assert!(loopback.refuses(&long).is_none());
+        assert_matches!(loopback.ceiling(), None);
+        assert_matches!(loopback.refuses(&long), None);
     }
 
     #[test]
@@ -498,7 +500,7 @@ mod tests {
         connection
             .respond(request.header, &request.pdu)
             .expect("echoing");
-        assert!(connection.next_request().expect("closed").is_none());
+        assert_matches!(connection.next_request(), Ok(None), "closed");
         let (first, second) = client.join().expect("client thread");
         assert_eq!(first.expect("first"), [0x03, 0x04, 0x00, 0x2a, 0x00, 0x01]);
         assert_eq!(second.expect("second"), [0x06, 0x00, 0x01, 0x00, 0x2a]);
