@@ -62,8 +62,8 @@ impl Connection {
         }))
     }
 
-    /// The next request as a Stream whose verdict answers it: an empty
-    /// response on accepted; the exception *illegal function* or *illegal
+    /// The next write as a Stream whose verdict answers it: its write echo
+    /// on accepted; the exception *illegal function* or *illegal
     /// data value* on refused, which the client does not send again; the
     /// exception *server device busy* on failed, so the client sends it
     /// again; let go without a verdict, the
@@ -73,8 +73,30 @@ impl Connection {
     /// As [`Connection::next_request`], or the connection could not be
     /// held for the answer.
     pub fn next_arrival(&mut self) -> Result<Option<Arrived>> {
+        loop {
+            match self.turn()? {
+                Turn::Taken(arrival) | Turn::Last(arrival) => return Ok(Some(arrival)),
+                Turn::Closed => return Ok(None),
+                Turn::Nothing => {}
+            }
+        }
+    }
+
+    /// Take one write. Read requests need an application with register data
+    /// using `next_request` and `respond`, never an invented success.
+    ///
+    /// # Errors
+    /// A broken connection or unreadable request.
+    pub fn turn(&mut self) -> Result<Turn<Arrived>> {
         let Some(request) = self.next_request()? else {
-            return Ok(None);
+            return Ok(Turn::Closed);
+        };
+        let echo = match write_echo(&request.pdu) {
+            Ok(echo) => echo,
+            Err(response) => {
+                self.respond(request.header, &response)?;
+                return Ok(Turn::Nothing);
+            }
         };
         let held = Answer::held(self.stream.socket())?;
         let Request {
@@ -85,7 +107,7 @@ impl Connection {
         let function = pdu.first().copied().unwrap_or_default();
         let acknowledgement = Acknowledgement::deferred(move |verdict| {
             let answer: &[u8] = match verdict {
-                Verdict::Accepted => &[],
+                Verdict::Accepted => &echo,
                 Verdict::Refused(Refusal::Unidentified | Refusal::Forbidden) => {
                     &exception(function, ILLEGAL_FUNCTION)
                 }
@@ -94,17 +116,9 @@ impl Connection {
             };
             held.with(|stream| write_response(stream, header, answer))
         });
-        Ok(Some(
+        Ok(Turn::Taken(
             Arrived::whole(origin_uri, pdu, acknowledgement).observing_peer(self.peer),
         ))
-    }
-
-    /// One turn for a kept listener: the next arrival, or the client gone.
-    ///
-    /// # Errors
-    /// As [`Connection::next_arrival`].
-    pub fn turn(&mut self) -> Result<Turn<Arrived>> {
-        Ok(self.next_arrival()?.map_or(Turn::Closed, Turn::Taken))
     }
 
     /// Answer a request under its own transaction and unit.
@@ -120,6 +134,35 @@ impl Open for Connection {
     fn socket(&self) -> &TcpStream {
         self.stream.socket()
     }
+}
+
+fn write_echo(pdu: &[u8]) -> std::result::Result<[u8; 5], [u8; 2]> {
+    let function = pdu.first().copied().unwrap_or_default();
+    let invalid = exception(function, ILLEGAL_DATA_VALUE);
+    let Some((head, rest)) = pdu.split_first_chunk::<5>() else {
+        return Err(invalid);
+    };
+    let [_, _, _, high, low] = *head;
+    let value = u16::from_be_bytes([high, low]);
+    let valid = match function {
+        5 => rest.is_empty() && matches!(value, 0 | 0xff00),
+        6 => rest.is_empty(),
+        15 | 16 => {
+            let Some((&count, data)) = rest.split_first() else {
+                return Err(invalid);
+            };
+            let expected = if function == 15 && (1..=1968).contains(&value) {
+                value.div_ceil(8)
+            } else if function == 16 && (1..=123).contains(&value) {
+                value.checked_mul(2).ok_or(invalid)?
+            } else {
+                return Err(invalid);
+            };
+            u16::from(count) == expected && data.len() == usize::from(count)
+        }
+        _ => return Err(exception(function, ILLEGAL_FUNCTION)),
+    };
+    valid.then_some(*head).ok_or(invalid)
 }
 
 fn write_response(stream: &mut impl Write, header: Header, pdu: &[u8]) -> Result<()> {

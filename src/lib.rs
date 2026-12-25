@@ -19,7 +19,7 @@
 //! business, not this one's.
 //!
 //! **The client is answered after the whole receive cycle.** It waits on its
-//! connection for the response: an empty response on
+//! connection for the response: the function and address plus value or quantity on
 //! [`transport::Verdict::Accepted`]; on [`transport::Verdict::Refused`] an
 //! exception the client does not send again (MODBUS Application Protocol
 //! V1.1b3, section 7) — *illegal function* ([`adu::ILLEGAL_FUNCTION`]) for
@@ -286,8 +286,8 @@ impl Transport for ModbusTransport {
 
     /// The next request from whichever client sends first, on the listener
     /// its open bound and kept, whole. The client waits for its
-    /// response until the receive cycle has ended: an empty response on
-    /// accepted, the exception *server device busy* on refused. Its
+    /// response until the receive cycle has ended: a write echo on
+    /// acceptance, an exception on refusal or failure. Its
     /// connection is kept for its next request.
     fn receive_up_to(&self, _most: usize) -> Result<Vec<Arrived>> {
         let arrived = self.receiving.next(
@@ -375,9 +375,19 @@ mod tests {
             .bound(|| receiver.bind())
             .expect("bound")
             .to_string();
-        transport::kept::held_across_receives(&receiver, &address, 5, |at, payload| {
-            ModbusTransport::loopback().send(at, payload)
+        let writes = [[6, 0, 1, 0, 11], [6, 0, 1, 0, 12], [6, 0, 1, 0, 13]];
+        let sending = std::thread::spawn(move || {
+            for write in writes {
+                ModbusTransport::loopback()
+                    .send(&address, &write)
+                    .expect("answered");
+            }
         });
+        for write in writes {
+            let one = receiver.receive().expect("received").remove(0);
+            assert_eq!(one.taken().expect("accepted").bytes, write);
+        }
+        sending.join().expect("sender");
     }
 
     #[test]
@@ -422,7 +432,7 @@ mod tests {
         let failed = failed.expect("answered");
         assert_eq!(failed, [0x90, SERVER_DEVICE_BUSY]);
         assert!(refusal(&failed).expect("a refusal").retryable);
-        assert_eq!(accepted.expect("answered"), Vec::<u8>::new());
+        assert_eq!(accepted.expect("answered"), &WRITE[..5]);
     }
 
     #[test]
