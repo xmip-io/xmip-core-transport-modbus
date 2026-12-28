@@ -302,6 +302,10 @@ impl Transport for ModbusTransport {
         transport::Sending::Gathered("one Modbus write carries the whole body")
     }
 
+    fn taking(&self) -> transport::Taking {
+        transport::Taking::Whole("one Modbus request carries the whole body")
+    }
+
     /// One request; an exception response fails the send, retryable where
     /// the server said *acknowledge* or *server device busy*.
     fn send_from(&self, target: &str, outgoing: transport::Outgoing<'_>) -> Result<()> {
